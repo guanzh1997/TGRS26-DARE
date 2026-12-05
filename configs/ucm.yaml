@@ -1,0 +1,51 @@
+# UCM main experiment only. Paths are relative to this config's repository.
+train_file: data/UCM_Captions/ucm_train.json
+test_file: data/UCM_Captions/ucm_test.json
+image_root: data/UCM_Captions
+pretrained: pretrain/RS5M_ViT-B-32_RET-2.pt
+grounded_region_pseudolabel_path: data/UCM_Captions/grounded_pseudolabels_v2.pt
+
+seed: 3
+image_res: 224
+embed_dim: 512
+max_words: 30
+epochs: 30
+batch_size_train: 32
+batch_size_test: 64
+batch_size_test_text: 64
+num_workers: 4
+paired_images_per_batch: 3
+captions_per_image_in_batch: 2
+
+usct_dim: 512
+usct_adapter_bottleneck: 64
+usct_detach_local_tokens: true
+usct_epsilon: 0.07
+usct_sinkhorn_iters: 10
+usct_dustbin_init: 3.0
+usct_alpha_init: -4.0
+usct_rerank_topk: 64
+usct_rerank_chunk: 8
+
+hadt_tau_i: 0.01
+hadt_beta_i: 0.95
+hadt_tau_t: 0.012
+hadt_beta_t: 0.70
+grounded_affinity_loss_weight: 0.2
+grounded_affinity_temperature: 0.07
+grounded_affinity_min_mass: 1.0e-6
+grounded_affinity_min_confidence: 0.15
+grounded_calibration_loss_weight: 0.1
+grounded_calibration_positive_threshold: 0.15
+grounded_calibration_negative_threshold: 0.01
+grounded_calibration_margin: 0.05
+
+optimizer:
+  lr: 5.0e-8
+  lr_mult: 20
+  weight_decay: 0.04
+  betas: [0.9, 0.98]
+  eps: 1.0e-8
+warmup_fraction: 0.1
+# Historical protocol: test is evaluated each epoch and used for selection.
+checkpoint_selection: test_best_mr
