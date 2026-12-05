@@ -1,4 +1,4 @@
-"""The original AdamW groups and linear warmup/decay schedule."""
+"""AdamW groups and linear warmup/decay for the paper-aligned settings."""
 import math
 
 from torch.optim.lr_scheduler import LambdaLR
@@ -8,7 +8,7 @@ from transformers.optimization import AdamW
 def build_optimizer(model, config):
     options = config['optimizer']
     lr, wd = float(options['lr']), float(options['weight_decay'])
-    multiplier = float(options['lr_mult'])
+    multiplier = float(options.get('lr_mult', 1))
     # Historical optimizer excludes these name patterns from weight decay.
     no_decay = {'bias', 'LayerNorm.bias', 'LayerNorm.weight', 'norm.bias', 'norm.weight',
                 'norm1.bias', 'norm1.weight', 'norm2.bias', 'norm2.weight'}
@@ -19,8 +19,7 @@ def build_optimizer(model, config):
             continue
         index = (2 if name in model.init_params else 0) + int(any(k in name for k in no_decay))
         groups[index]['params'].append(parameter)
-    # The historical scalar-LR override matched only the unused symmetric-DDC
-    # names. Independent-DDC scalars therefore use the ordinary new-module LR.
+    # With lr_mult=1, the backbone, adapters, USCT and DDC share the same LR.
     return AdamW(groups, lr=lr, eps=float(options.get('eps', 1e-8)),
                  betas=tuple(options.get('betas', (.9, .98))))
 

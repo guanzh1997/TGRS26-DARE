@@ -20,7 +20,10 @@ def main(args):
     seed_everything(int(config['seed']))
     if args.device.startswith('cuda') and not torch.cuda.is_available():
         raise RuntimeError('CUDA is unavailable; install a CUDA build of PyTorch or use --device cpu')
-    for key in ('train_file', 'test_file', 'pretrained', 'grounded_region_pseudolabel_path'):
+    required_files = ['train_file', 'test_file', 'grounded_region_pseudolabel_path']
+    if config['pretrained'] != 'openai':
+        required_files.append('pretrained')
+    for key in required_files:
         if not Path(config[key]).is_file():
             raise FileNotFoundError(f'Missing {key}: {config[key]}. See README for external inputs.')
     output = Path(args.output).resolve()

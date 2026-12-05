@@ -1,7 +1,7 @@
 # DARE — UCM Main Experiment
 
-This repository contains the **UCM main experiment only**: CLIP ViT-B/32
-initialized from GeoRSCLIP RET-2, grounding-guided residual adapters,
+This repository contains the **UCM main experiment only**: pretrained
+CLIP ViT-B/32, grounding-guided residual adapters,
 unmatched-aware semantic coverage transport (USCT), and direction-aware
 density calibration (DDC).
 
@@ -11,8 +11,8 @@ weights, trained checkpoints, logs or prediction exports.
 
 ## 1. Installation
 
-The historical training environment used Python 3.8 and PyTorch 2.0.0. Use
-Python **3.10** for this cleaned release, which uses `str.removeprefix`.
+Use Python **3.10** and the dependencies below. This release uses
+`str.removeprefix` and pins PyTorch 2.0.0 in `requirements.txt`.
 
 ```bash
 conda create -n dare python=3.10 -y
@@ -39,13 +39,13 @@ data/UCM_Captions/
     ucm_test.json
     grounded_pseudolabels_v2.pt
     ... image files referenced by the annotations ...
-pretrain/
-    RS5M_ViT-B-32_RET-2.pt
 ```
 
-Obtain UCM-Captions under its dataset terms and the RET-2 backbone from the
-[GeoRSCLIP / RS5M project](https://github.com/om-ai-lab/RS5M).
-No checkpoint is downloaded automatically by the training/evaluation entrypoints.
+Obtain UCM-Captions under its dataset terms. The configuration selects the
+standard pretrained CLIP ViT-B/32 weights using `pretrained: openai`. Training
+loads these weights from the backend's cache, downloading them on first use
+if necessary. For offline training, `pretrained` can instead point to a local
+CLIP ViT-B/32 checkpoint. Model weights are not included in this repository.
 
 ### Annotation format
 
@@ -73,10 +73,9 @@ historical UCM split has 1,680 training images / 8,400 training pairs and
 ### Training-only grounding cache
 
 The grounding cache is an external training artifact, not a learned model
-weight. It is deliberately not uploaded. The exact cache used in the historical
-run, or its original detector-output shards, is needed to reproduce that
-grounding supervision. This release does not substitute a newly invented
-detector/heatmap recipe.
+weight. It is not uploaded. Prepare a cache matching the training annotations,
+or package the corresponding original detector-output shards using the tool
+below. This release does not substitute a different detector/heatmap recipe.
 
 `torch.load(cache)` must return:
 
@@ -102,7 +101,7 @@ Each JSONL record contains `image`, `concepts` (a list of strings), `masks`,
 `confidence` and `background`, in the same concept order. This tool only
 packages existing detector outputs; it does not run Grounding-DINO or download
 its weights. Supervision is restricted to concepts whose token sequences occur
-in the **current paired caption**, with confidence at least 0.15. Inference
+in the **current paired caption**, with confidence at least 0.20. Inference
 requires neither the grounding model nor this cache.
 
 ## 3. Train the main experiment
@@ -124,30 +123,28 @@ Generated outputs and weights are ignored by Git.
 
 | Setting | Value |
 |---|---|
-| Backbone | GeoRSCLIP RET-2, CLIP ViT-B/32; full backbone fine-tuning |
+| Backbone | Pretrained CLIP ViT-B/32; full backbone fine-tuning |
 | Input / embedding | 224 × 224 / 512 dimensions |
-| Training seed / epochs / batch size | 3 / 30 / 32 |
+| Training seed / epochs / batch size | 3 / 20 / 32 |
 | Mix-3 | Three image identities contribute two caption entries each; 26 singleton identities fill the other slots |
 | Residual adapter bottleneck | 64 |
-| USCT entropy coefficient / Sinkhorn iterations | 0.07 / 10 (iterations, not epochs) |
+| USCT entropy coefficient / Sinkhorn iterations | 0.10 / 10 (iterations, not epochs) |
 | Local reranking | Union of the bidirectional global Top-64 candidate pairs |
 | Fusion / dustbin raw initialization | −4.0 / 3.0 |
 | DDC `(tau_I, beta_I, tau_T, beta_T)` initialization | `(0.01, 0.95, 0.012, 0.70)` |
-| Grounding temperature / confidence threshold | 0.07 / 0.15 |
+| Grounding temperature / confidence threshold | 0.07 / 0.20 |
 | Positive / background response thresholds | 0.15 / 0.01 |
 | Calibration margin | 0.05 |
-| Grounding / calibration loss weights | 0.2 / 0.1 |
+| Auxiliary loss weight | `lambda = 0.4`, shared by grounding and calibration |
 | Optimizer | Historical Transformers AdamW, betas `(0.9, 0.98)`, eps `1e-8` |
-| Backbone learning rate | `5e-8` |
-| New-module learning rate | `1e-6` (`20 ×` backbone rate) |
+| Initial learning rate | `2e-6` for all trainable parameters (`lr_mult = 1`) |
 | Weight decay | 0.04, with the historical name-based no-decay groups |
 | Schedule | Linear warmup over 10% of scheduled steps, then linear decay |
 
-These are the **actual archived main-run settings**, not a later manuscript
-hyperparameter description. The archived objective was
-`L_ret + 0.2 L_gnd + 0.1 L_cal`; it did not use a shared weight of 0.8.
-The independent DDC scalars used the same `1e-6` new-module learning rate:
-the historical `1e-4` scalar override matched only unused symmetric-DDC names.
+The main settings above follow the manuscript. The training objective is
+`L_ret + lambda * (L_gnd + L_cal)`, with `lambda = 0.4` controlled by
+`local_supervision_weight`. The backbone, residual adapters, USCT and DDC
+all use the same initial learning rate of `2e-6`.
 
 Historical sampling and scheduler behavior are retained: the sampler yields
 complete batches using `floor(8400/32)` steps per epoch, whereas the schedule
@@ -189,16 +186,16 @@ formula as the main experiment. Historical parameter names (`hadt_*`, `usct_*`)
 are retained for checkpoint compatibility. New training code does not require
 legacy baseline modules.
 
-## 5. Archived main result
+## 5. Paper-reported result
 
 | Dataset | I2T R@1 | I2T R@5 | I2T R@10 | T2I R@1 | T2I R@5 | T2I R@10 | mR |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| UCM, seed 3, epoch 23 | 30.48 | 65.24 | 85.71 | 26.29 | 71.81 | 98.48 | 63.00 |
+| UCM | 30.00 | 62.38 | 85.71 | 26.57 | 72.00 | 98.67 | 62.56 |
 
-Values are percentages. mR is the mean of the six recalls. This row is an
-**archived result from the original checkpoint**, not a claim that the cleaned
-release has been retrained or reevaluated with UCM weights. No weights or score
-matrices accompany the repository.
+Values are percentages. mR is the mean of the six recalls. This row reports
+the manuscript's UCM results. The paper-aligned configuration has not been
+retrained or benchmarked during this code update. No weights or score matrices
+accompany the repository.
 
 ## 6. Tests and source cleanup
 
@@ -210,17 +207,12 @@ python -m pytest -q
 Tests do not need data, weights or internet access. The backbone test constructs
 the actual 12-layer ViT-B/32 and text transformer; it is not a reduced model.
 
-Release verification on CPU (Python 3.12, torch 2.5.1+cpu, torchvision
-0.20.1+cpu) passed all 11 tests. Additional local comparison against the archived
-source checked:
-
-- Identical main objective and parameter gradients on identical feature inputs.
-- Identical partial-Sinkhorn output and 30-epoch Mix-3 sampling sequences.
-- Identical metric output on the archived UCM prediction export (mR 63.00).
-
-These are implementation checks, not an additional benchmark training run.
-The cleaned release was not retrained for 30 epochs and no new UCM checkpoint
-was evaluated during packaging.
+CPU regression checks cover the paper-aligned configuration, standard pretrained
+weight selection, shared auxiliary-loss weighting, optimizer learning rates,
+Mix-3 sampling, partial transport, reranking and retrieval metrics. They are
+implementation checks, not additional benchmark training runs. The current
+configuration and its reported paper result are kept distinct from a fresh
+reproduction measurement.
 
 ```text
 configs/ucm.yaml       Main settings and portable external paths

@@ -122,6 +122,8 @@ def test_grounding_requires_caption_correspondence(heads):
     heads.register_buffer('grounded_background_masks', masks == 0, persistent=False)
     loss = heads.grounded_affinity_distillation_loss(torch.tensor([0, 1]))
     assert torch.isfinite(loss)
+    stats = heads.grounded_affinity_last_stats
+    torch.testing.assert_close(loss.detach(), .4 * (stats['raw_loss'] + stats['calibration_loss']))
     # Tree is absent from the current caption and must not supervise any token.
     assert float(heads.grounded_affinity_last_stats['valid_phrases']) == 1.
     loss.backward()
@@ -147,15 +149,17 @@ def test_reranking_union_is_not_double_added():
     assert torch.equal(result, expected)
 
 
-def test_optimizer_uses_historical_learning_rates(heads):
+def test_optimizer_uses_paper_learning_rate(heads):
     optimizer = build_optimizer(heads, heads.config)
     group = next(g for g in optimizer.param_groups if any(p is heads.hadt_log_beta_i for p in g['params']))
-    assert group['lr'] == pytest.approx(1e-6)
+    assert group['lr'] == pytest.approx(2e-6)
+    assert all(g['lr'] == pytest.approx(2e-6) for g in optimizer.param_groups)
     assert group['weight_decay'] == .04
     scheduler = build_scheduler(optimizer, heads.config, 8400)
     assert optimizer.param_groups[0]['lr'] == 0.
     # Exercise the ordinary post-optimizer schedule path at its final step.
-    scheduler.last_epoch = 7889
+    total_steps = heads.config['epochs'] * ((8400 + heads.config['batch_size_train'] - 1) // heads.config['batch_size_train'])
+    scheduler.last_epoch = total_steps - 1
     optimizer.step()
     scheduler.step()
     assert optimizer.param_groups[0]['lr'] == 0.
@@ -167,11 +171,53 @@ def test_retrieval_metrics():
     assert all(x == 100. for x in result.values())
 
 
+def test_config_matches_paper():
+    config = load_config(Path(__file__).parents[1] / 'configs/ucm.yaml')
+    assert config['pretrained'] == 'openai'
+    assert config['epochs'] == 20
+    assert config['optimizer']['lr'] == pytest.approx(2e-6)
+    assert config['optimizer']['lr_mult'] == 1
+    assert config['grounded_affinity_min_confidence'] == .20
+    assert config['usct_epsilon'] == .10
+    assert config['local_supervision_weight'] == .4
+    assert 'grounded_affinity_loss_weight' not in config
+    assert 'grounded_calibration_loss_weight' not in config
+
+
+@pytest.mark.parametrize('scripted', [False, True])
+def test_local_checkpoint_state_formats(tmp_path, scripted):
+    # Exercise the checkpoint reader only; the actual CLIP backbone is tested
+    # below. All generated fixture weights stay in pytest's temporary folder.
+    source = nn.Linear(2, 2)
+    path = tmp_path / 'weights.pt'
+    if scripted:
+        torch.jit.trace(source, torch.randn(1, 2)).save(str(path))
+    else:
+        torch.save(source.state_dict(), path)
+    wrapper = DARE.__new__(DARE)
+    nn.Module.__init__(wrapper)
+    wrapper.model = nn.Linear(2, 2)
+    wrapper.load_backbone(path)
+    for key, value in source.state_dict().items():
+        assert torch.equal(value, wrapper.model.state_dict()[key])
+
+
 @pytest.mark.slow
-def test_real_vit_b32_feature_shapes():
+def test_real_vit_b32_feature_shapes(monkeypatch):
     # Actual 12-layer ViT-B/32 + text transformer, not a small stand-in.
     config = load_config(Path(__file__).parents[1] / 'configs/ucm.yaml')
-    model = DARE(config).eval()
+    original_factory = __import__('third_party.open_clip', fromlist=['create_model']).create_model
+    calls = []
+
+    def factory_without_download(name, pretrained=None, **kwargs):
+        calls.append((name, pretrained))
+        # Verify the requested standard pretrained tag without downloading
+        # weights in a unit test; still instantiate the actual full backbone.
+        return original_factory(name, pretrained=None, **kwargs)
+
+    monkeypatch.setattr('dare.model.open_clip.create_model', factory_without_download)
+    model = DARE(config, pretrained=config['pretrained']).eval()
+    assert calls == [('ViT-B-32', 'openai')]
     with torch.no_grad():
         image = model.get_vis_emb(torch.randn(1, 3, 224, 224))
         text = model.get_txt_emb(tokenize(['a red building near a road']))

@@ -36,10 +36,14 @@ class DARE(nn.Module):
             raise ValueError('This release contains the CLIP ViT-B/32, 224px main experiment only')
         # Kept for compatibility with historical checkpoints (not used by DDC).
         self.temp = nn.Parameter(torch.tensor(0.07))
-        self.model = open_clip.create_model('ViT-B-32', pretrained=None, force_quick_gelu=True)
+        # Training selects the standard CLIP weights. Evaluation passes None
+        # because the complete user-supplied DARE checkpoint is loaded next.
+        self.model = open_clip.create_model(
+            'ViT-B-32', pretrained='openai' if pretrained == 'openai' else None,
+            force_quick_gelu=True)
         for block in list(self.model.visual.transformer.resblocks) + list(self.model.transformer.resblocks):
             block.mmadapter = None
-        if pretrained is not None:
+        if pretrained is not None and pretrained != 'openai':
             self.load_backbone(pretrained)
         width = int(config.get('usct_adapter_bottleneck', 64))
         self.usct_image_proj = ModalitySpecificAdapter(512, width)
@@ -56,14 +60,15 @@ class DARE(nn.Module):
 
     def load_backbone(self, path):
         payload = torch.load(str(Path(path)), map_location='cpu', weights_only=False)
-        state = payload.get('state_dict', payload.get('model', payload))
+        state = (payload.state_dict() if isinstance(payload, nn.Module)
+                 else payload.get('state_dict', payload.get('model', payload)))
         state = {k.removeprefix('module.').removeprefix('model.'): v for k, v in state.items()}
         incompatible = self.model.load_state_dict(state, strict=False)
         # Removed historical adapter parameters are irrelevant. No active
         # backbone parameter may silently remain randomly initialized.
         required = [k for k in incompatible.missing_keys if not k.endswith('gate1')]
         if required:
-            raise ValueError('Incomplete GeoRSCLIP backbone checkpoint: ' + str(required[:10]))
+            raise ValueError('Incomplete CLIP backbone checkpoint: ' + str(required[:10]))
 
     def load_grounding(self, path, image_names):
         payload = torch.load(str(path), map_location='cpu', weights_only=False)
@@ -142,7 +147,7 @@ class DARE(nn.Module):
         sim = sim.float()
         valid = text_mask.bool().expand(*sim.shape[:-2], sim.size(-1))
         n_patch, n_token = sim.shape[-2:]
-        eps = float(self.config.get('usct_epsilon', 0.07))
+        eps = float(self.config.get('usct_epsilon', 0.10))
         n_valid = valid.sum(-1).clamp_min(1).to(sim.dtype)
         total = n_valid + float(n_patch)
         log_total = total.log()
@@ -248,7 +253,7 @@ class DARE(nn.Module):
         valid = (phrase_valid & teacher_mass.squeeze(-1).gt(
             float(self.config.get('grounded_affinity_min_mass', 1e-6))) &
             confidence.ge(float(self.config.get(
-                'grounded_affinity_min_confidence', 0.15))) &
+                'grounded_affinity_min_confidence', 0.20))) &
             membership.any(-1))
         per_concept_token = -torch.einsum(
             'bcn,bmn->bcm', teacher_prob, log_student)
@@ -258,7 +263,7 @@ class DARE(nn.Module):
 
         # The original USCT dustbin logit is delta=zeta/epsilon, so recover
         # zeta and detach it before using it as an affinity-space anchor.
-        zeta = (float(self.config.get('usct_epsilon', 0.07)) *
+        zeta = (float(self.config.get('usct_epsilon', 0.10)) *
                 self.usct_dustbin.float()).detach()
         margin = float(self.config.get('grounded_calibration_margin', 0.05))
         positive = teacher.ge(float(self.config.get(
@@ -306,7 +311,5 @@ class DARE(nn.Module):
                 'negative_affinity': (neg_affinity * cal_token_weight).sum() /
                                      cal_token_weight.sum().clamp_min(1),
             }
-        return (float(self.config.get(
-            'grounded_affinity_loss_weight', 0.2)) * raw +
-            float(self.config.get(
-                'grounded_calibration_loss_weight', 0.1)) * raw_calibration)
+        return float(self.config.get('local_supervision_weight', 0.4)) * (
+            raw + raw_calibration)
