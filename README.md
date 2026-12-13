@@ -1,13 +1,9 @@
-# DARE — UCM Main Experiment
+# DARE
 
-This repository contains the **UCM main experiment only**: pretrained
+This repository contains the **UCM main experiment**: pretrained
 CLIP ViT-B/32, grounding-guided residual adapters,
 unmatched-aware semantic coverage transport (USCT), and direction-aware
 density calibration (DDC).
-
-It does **not** contain ablation studies, parameter sweeps, comparison-method
-experiments, case-study generation, datasets, grounding caches, pretrained
-weights, trained checkpoints, logs or prediction exports.
 
 ## 1. Installation
 
